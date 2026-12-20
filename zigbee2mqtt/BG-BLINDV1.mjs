@@ -1,0 +1,88 @@
+import * as m from 'zigbee-herdsman-converters/lib/modernExtend';
+import {presets as e, access as ea} from 'zigbee-herdsman-converters/lib/exposes';
+
+const cluster = 'closuresWindowCovering';
+const numbers = {
+    poll_interval: [0xf100, 100, 5000, 'ms', 'Idle parent poll interval'],
+    poll_interval_moving: [0xf101, 50, 1000, 'ms', 'Fast parent poll interval'],
+    fast_poll_timeout: [0xf102, 0, 120, 's', 'Fast poll time after stopping'],
+};
+const options = {
+    reverse_direction: [0xf110, ['forward', 'back'], 'Change the motor direction'],
+    cover_limit: [0xf111, ['set_up', 'set_down', 'delete_up', 'delete_down', 'delete_both'], 'Change or erase travel limits. Use only during calibration.'],
+    click_control: [0xf112, ['up', 'down'], 'Move the motor one step'],
+};
+const reads = {
+    ...Object.fromEntries(Object.entries(numbers).map(([k, [id]]) => [k, id])),
+    power_saving: 0xf103, uart_ready: 0xf104, motor_fault: 0xf105, reverse_direction: 0xf106,
+};
+const fromSettings = {
+    cluster, type: ['attributeReport', 'readResponse'],
+    convert: (_model, msg) => {
+        const out = {};
+        for (const [k, id] of Object.entries(reads)) {
+            const v = msg.data[id];
+            if (v == null) continue;
+            if (k in numbers) out[k] = v;
+            else if (v === 1 || v === 0 || typeof v === 'boolean') {
+                if (k === 'reverse_direction') out[k] = options[k][1][Number(v)];
+                else out[k] = k === 'power_saving' ? (v ? 'ON' : 'OFF') : Boolean(v);
+            }
+        }
+        return out;
+    },
+};
+const getSetting = {
+    key: Object.keys(reads),
+    convertGet: async (entity, key) => {await entity.read(cluster, [reads[key]]);},
+};
+const setSetting = {
+    key: [...Object.keys(numbers), 'power_saving', ...Object.keys(options)],
+    convertSet: async (entity, key, value) => {
+        if (key in options) {
+            const [id, values] = options[key];
+            const index = values.indexOf(value);
+            if (index < 0) throw new RangeError(key);
+            await entity.write(cluster, {[id]: {value: index, type: 0x30}});
+            return;
+        }
+        if (key === 'power_saving') {
+            if (value !== 'ON' && value !== 'OFF') throw new RangeError(key);
+            await entity.write(cluster, {[reads[key]]: {value: Number(value === 'ON'), type: 0x10}});
+        } else {
+            const [id, min, max] = numbers[key];
+            if (!Number.isInteger(value) || value < min || value > max) throw new RangeError(key);
+            await entity.write(cluster, {[id]: {value, type: 0x21}});
+        }
+        return {state: {[key]: value}};
+    },
+};
+
+// One converter per key so Zigbee2MQTT can find both get and set.
+const rw = {...getSetting, ...setSetting, key: setSetting.key.filter(k => k in reads)};
+export default {
+    zigbeeModel: ['BG-BLINDV1'], model: 'BG-BLINDV1', vendor: 'bagaMann',
+    description: 'Zemismart ZM16EL-03/33 with ZT3L', ota: true,
+    meta: {coverPositionTiltDisableReport: true},
+    extend: [m.windowCovering({controls: ['lift']}), m.battery({percentageReportingConfig: {min: 60, max: 14400, change: 2}})],
+    fromZigbee: [fromSettings],
+    toZigbee: [rw, {...getSetting, key: ['uart_ready','motor_fault']}, {...setSetting, key: ['cover_limit','click_control']}],
+    exposes: [
+        ...Object.entries(numbers).map(([name, [, lo, hi, unit, desc]]) =>
+            e.numeric(name, ea.ALL).withUnit(unit).withValueMin(lo).withValueMax(hi).withValueStep(1).withCategory('config').withDescription(desc)),
+        e.binary('power_saving', ea.ALL, 'ON', 'OFF').withCategory('config').withDescription('Allow CPU suspend between polls'),
+        e.binary('uart_ready', ea.STATE_GET, true, false).withCategory('diagnostic').withDescription('Motor MCU identification received since boot'),
+        e.binary('motor_fault', ea.STATE_GET, true, false).withCategory('diagnostic').withDescription('Fault reported by the motor MCU'),
+        ...Object.entries(options).map(([k, [, vals, desc]]) =>
+            e.enum(k, k === 'reverse_direction' ? ea.ALL : ea.SET, vals).withDescription(desc)),
+    ],
+    configure: async (device, coordinatorEndpoint) => {
+        const ep = device.getEndpoint(1);
+        await ep.bind(cluster, coordinatorEndpoint);
+        await ep.configureReporting(cluster, [0xf104, 0xf105, 0xf106].map(ID => ({
+            attribute: {ID, type: ID === 0xf106 ? 0x30 : 0x10},
+            minimumReportInterval: 1, maximumReportInterval: 14400, reportableChange: 1,
+        })));
+        await ep.read(cluster, Object.values(reads));
+    },
+};
