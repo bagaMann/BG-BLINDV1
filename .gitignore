@@ -1,0 +1,7 @@
+/base
+/tl_zigbee_sdk/
+/make/
+/tools/
+/out/
+*.log
+*.tmp
