@@ -4,7 +4,7 @@ CC := $(TC32)-elf-gcc
 LD := $(TC32)-elf-ld
 SDK_PATH := tl_zigbee_sdk
 OUT_PATH := out
-NAME := BG-BLINDV1_1.0.01
+NAME := BG-BLINDV1_1.0.02
 ELF := out/$(NAME).elf
 BIN := bin/$(NAME).bin
 INCLUDE_PATHS := -Isrc $(addprefix -I$(SDK_PATH)/,apps/common platform proj/common proj/drivers proj platform/chip_8258 zigbee/common/includes zigbee/zbapi zigbee/bdb/includes zigbee/gp zigbee/zcl zigbee/ota zbhci)
@@ -38,3 +38,10 @@ test:
 	@mkdir -p out
 	gcc -std=c99 -Isrc -Wall -Wextra -Werror -fsanitize=address,undefined -no-pie tests/test.c src/protocol.c -o out/test
 	./out/test
+
+# Native regression test with the real Telink ZCL dispatcher and simulated radio.
+.PHONY: test-zcl
+test-zcl:
+	@mkdir -p out
+	gcc -std=gnu99 -O1 -fpack-struct -fshort-enums -fms-extensions -fno-builtin -no-pie -ffunction-sections -fdata-sections -Wl,--gc-sections -DEND_DEVICE=1 -DMCU_CORE_8258=1 $(INCLUDE_PATHS) -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast tests/zcl_pool.c $(SDK_PATH)/zigbee/zcl/zcl.c -o out/test-zcl
+	./out/test-zcl

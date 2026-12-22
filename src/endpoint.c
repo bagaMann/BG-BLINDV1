@@ -12,7 +12,7 @@ static u16 inputs[]={0,1,3,4,5,COVER}, outputs[]={0x19};
 af_simple_descriptor_t ep={HA_PROFILE_ID,0x0202,1,0,0,COUNT(inputs),COUNT(outputs),inputs,outputs};
 
 static u8 zver=3, appver=1, stackver=3, hw=1, power=3, type=0, flags=3, mode;
-static u8 vendor[]="\x08" "bagaMann", model[]="\x0a" "BG-BLINDV1", build[]="\x06" "1.0.01";
+static u8 vendor[]="\x08" "bagaMann", model[]="\x0a" "BG-BLINDV1", build[]="\x06" "1.0.02";
 static u8 names, scene_count, scene_id, valid, reverse=255, border=255, step=255;
 static u16 group_id, identify;
 static u32 tick, changed_at;
@@ -104,12 +104,22 @@ void config_tick(void) {
         changed_at=now;
     }
 }
+/* In the pinned Telink SDK, zcl_cmdHandler only releases inMsg.attrCmd
+ * when a foundation callback is registered. Never free that memory here. */
+static void foundation_event(zclIncoming_t *m) {
+    u16 cluster=m->msg->indInfo.cluster_id;
+    u16 source=m->msg->indInfo.src_short_addr;
+    u8 fields[]={source>>8,source,cluster>>8,cluster,m->hdr.cmd,m->hdr.seqNum};
+    trace("ZCL foundation",fields,sizeof fields);
+}
+static void init_zcl(void) { zcl_init(foundation_event); }
+
 void register_ep(void) {
     Settings v;
     if(nv_flashReadNew(1,NV_MODULE_APP,NV_SETTINGS,sizeof v,(u8 *)&v)==NV_SUCC && sane(&v)) config=v;
     saved=config;
     af_powerDescPowerModeUpdate(POWER_MODE_RECEIVER_COMES_PERIODICALLY);
-    zcl_init(NULL);
+    init_zcl();
     af_endpointRegister(1,&ep,zcl_rx_handler,NULL);
     zcl_reportingTabInit();
     zcl_register(1,COUNT(clusters),clusters);

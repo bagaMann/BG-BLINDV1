@@ -12,13 +12,26 @@ static void put(u8 c) {
     if(head==sizeof queue) head=0;
 }
 static void number(u8 v) {put(hex[v>>4]);put(hex[v&15]);}
+static void decimal(u32 value, u8 digits) {
+    u8 d[4];
+    for(u8 i=0;i<digits;i++) {d[i]='0'+value%10;value/=10;}
+    while(digits) put(d[--digits]);
+}
+static void timestamp(u32 ms) {
+    u32 seconds=ms/1000, hours=seconds/3600;
+    put('[');
+    decimal(hours,hours<100?2:hours<1000?3:4);put(':');
+    decimal((seconds/60)%60,2);put(':');
+    decimal(seconds%60,2);put('.');
+    decimal(ms%1000,3);put(']');put(' ');
+}
 void trace(const char *what,const u8 *p,u16 n) {
     static u8 initialized;
     if(!initialized) {box.id=0x55;box.len=0;initialized=1;}
     if(box.len==255) return;
     if(n>70) n=70;
-    if((tail+sizeof queue-head-1)%sizeof queue < 32+3*n) return;
-    number(now>>24);number(now>>16);number(now>>8);number(now);put(' ');
+    if((tail+sizeof queue-head-1)%sizeof queue < 40+3*n) return;
+    timestamp(now);
     for(u8 i=0;what[i] && i<18;i++) put(what[i]);
     while(n--) {put(' '); number(*p++);}
     put(13);put(10);
