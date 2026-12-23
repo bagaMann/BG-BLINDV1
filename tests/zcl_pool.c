@@ -32,6 +32,7 @@ buf_sts_t ev_buf_free(u8 *p) {
 }
 u8 af_dataSend(u8 epNum,epInfo_t *dst,u16 cluster,u16 len,u8 *bytes,u8 *counter){
     CHECK(epNum==1 && bytes[2]==expected);
+    if(expected==7) CHECK(len==4 && bytes[3]==0);
     if(expected==1) {
         CHECK(cluster==0 && len==18 && bytes[5]==0 && bytes[7]==10);
         CHECK(!memcmp(bytes+8,"BG-BLINDV1",10));
@@ -71,6 +72,13 @@ int main(void){
     CHECK(held==16);
     memset(used,0,sizeof used);peak=held=sent=0;
     init_zcl();setup();
+    for(u8 i=0;i<3;i++){
+        // One discrete Configure Reporting record, 1..14400 s, no change field.
+        const u8 cfg[]={0x10,5,6,0,4+i,0xf1,i==2?0x30:0x10,1,0,0x40,0x38};
+        packet(COVER,cfg,sizeof cfg,7);CHECK(!held);
+    }
+    CHECK(sent==3 && hooks==3);
+    sent=hooks=0;
     for(int i=0;i<10000;i++){
         packet(0,read,sizeof read,1);CHECK(!held);
         packet(COVER,write,sizeof write,4);CHECK(!held && config.sleep==0);

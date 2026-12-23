@@ -14,6 +14,14 @@
 * Для ZT3L с 1.0.01, установленной через SWS по адресу 0 без последующих OTA, используйте [BG-BLINDV1_1.0.02.bin](bin/BG-BLINDV1_1.0.02.bin). Сохраните резервную копию. При обновлении не стирайте NV и второй слот, не удаляйте устройство из Zigbee2MQTT. Раздел о первой прошивке относится к замене стоковой прошивки. Файлы 1.0.01 оставлены для возврата через SWS.
 * Если предыдущее интервью или Configure завершалось тайм-аутом, после установки проверьте Basic / swBuildId, затем один раз выполните Reconfigure. Проверьте обновление Position от пульта и TS0046, чтение Basic после серии запросов, затем работу после длительного простоя.
 
+## Reconfigure после OTA
+
+Для уже установленной 1.0.02 достаточно заменить [BG-BLINDV1.mjs](zigbee2mqtt/BG-BLINDV1.mjs) в `/opt/zigbee2mqtt/data/external_converters/`, перезапустить Zigbee2MQTT и выполнить **Reconfigure**. Сохраните старый файл вне каталога конвертеров. Повторное сопряжение и сброс не нужны.
+
+В [парсере Telink](https://github.com/bagaMann/tuya_battery_switch_ts004x_zed/blob/12f874bd1b88c0d387b40f3e498bef1a90badadc/tl_zigbee_sdk/zigbee/zcl/zcl.c#L1719-L1737) при подсчёте записей Configure Reporting пропускается лишний байт после дискретного значения. Общий запрос для 0xF104, 0xF105 и 0xF106 воспроизводит INVALID_DATA_TYPE. Конвертер отправляет три отдельных запроса. Для каждого сохранены тип атрибута и интервал 1–14400 с.
+
+Если на EP1 есть старые привязки освещённости (0x0400) и присутствия (0x0406) к координатору, конвертер запрашивает Unbind для каждой из них при отсутствии соответствующего кластера на EP1. Привязки с TS0046 и к другим получателям остаются без изменений. Проверьте во вкладке **Bind** привязки к координатору для `closuresWindowCovering` и `genPowerCfg`. Если очистка не удалась, в журнале будет предупреждение `legacy unbind` с адресом и кластером. Успешный Reconfigure сам по себе не подтверждает очистку. Не применяйте Clear all.
+
 ## Контакты
 
 Нумерация разъёма дана в порядке владельца. TX и RX указаны со стороны ZT3L.
@@ -88,7 +96,7 @@ make -j6
 (cd bin && sha256sum -c SHA256SUMS)
 make test
 make test-zcl
-npm install --no-save --package-lock=false zigbee-herdsman-converters@26.141.0
+npm install --no-save --package-lock=false zigbee-herdsman-converters@26.141.0 zigbee-herdsman@11.4.0
 node tests/converter.mjs
 ```
 

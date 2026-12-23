@@ -1,5 +1,6 @@
 import * as m from 'zigbee-herdsman-converters/lib/modernExtend';
 import {presets as e, access as ea} from 'zigbee-herdsman-converters/lib/exposes';
+import logging from 'zigbee-herdsman-converters/lib/logger';
 
 const cluster = 'closuresWindowCovering';
 const numbers = {
@@ -58,6 +59,20 @@ const setSetting = {
     },
 };
 
+// A reused module may still have the sensor firmware's outgoing bindings.
+async function removeSensorBinds(ep, coordinator) {
+    for (const id of [0x0400, 0x0406]) {
+        if (ep.supportsInputCluster(id) || ep.supportsOutputCluster(id) || !ep.hasBind(id, coordinator)) continue;
+        try {
+            // Herdsman 11.2 indexes the resolved list when removing a stored bind.
+            if (ep.binds.length !== ep.toDatabaseRecord().binds.length) throw new Error('Unresolved binding targets');
+            await ep.unbind(id, coordinator);
+        } catch (error) {
+            logging.logger.warning(`${ep.deviceIeeeAddress}/1 legacy unbind 0x${id.toString(16).padStart(4, '0')}: ${error.message}`, 'zhc:bg-blindv1');
+        }
+    }
+}
+
 // One converter per key so Zigbee2MQTT can find both get and set.
 const rw = {...getSetting, ...setSetting, key: setSetting.key.filter(k => k in reads)};
 export default {
@@ -79,10 +94,13 @@ export default {
     configure: async (device, coordinatorEndpoint) => {
         const ep = device.getEndpoint(1);
         await ep.bind(cluster, coordinatorEndpoint);
-        await ep.configureReporting(cluster, [0xf104, 0xf105, 0xf106].map(ID => ({
-            attribute: {ID, type: ID === 0xf106 ? 0x30 : 0x10},
-            minimumReportInterval: 1, maximumReportInterval: 14400, reportableChange: 1,
-        })));
+        // This Telink SDK miscounts records following a discrete attribute.
+        for (const [ID, type] of [[0xf104, 0x10], [0xf105, 0x10], [0xf106, 0x30]]) {
+            await ep.configureReporting(cluster, [{
+                attribute: {ID, type}, minimumReportInterval: 1, maximumReportInterval: 14400, reportableChange: 0,
+            }]);
+        }
         await ep.read(cluster, Object.values(reads));
+        await removeSensorBinds(ep, coordinatorEndpoint);
     },
 };
