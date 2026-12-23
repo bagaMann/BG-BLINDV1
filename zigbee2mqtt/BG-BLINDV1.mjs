@@ -28,9 +28,113 @@ const reads = {
     ...Object.fromEntries(Object.entries(reports).map(([key, attr]) => [key, attr.ID])),
     live_position: 0xf108,
 };
+// Z2M-only travel estimate. Never overwrite the measured cover position or state.
+const trips = new Map();
+const secondsLimit = 90;
+function discardTrip(id) {
+    const trip = trips.get(id);
+    if (trip) {
+        clearInterval(trip.timer);
+        clearTimeout(trip.expire);
+        trips.delete(id);
+    }
+}
+function estimateAt(trip, now) {
+    if (!trip.seconds) return null;
+    const distance = (now - trip.anchorAt) / (10 * trip.seconds);
+    // End positions must be confirmed by DP3.
+    return Math.max(1, Math.min(99, Math.round(trip.anchor + trip.sign * distance)));
+}
+function learnTravel(device, trip, position) {
+    if (!trip.learn || position !== trip.end || trip.stoppedAt == null) return;
+    const seconds = Math.round((Math.min(trip.stoppedAt, trip.reachedAt ?? Infinity) - trip.start) / 100) / 10;
+    if (seconds < 2 || seconds >= secondsLimit || !device.meta) return;
+    const saved = device.meta.bgBlindSeconds ?? {};
+    if (saved[trip.direction] !== seconds) {
+        device.meta.bgBlindSeconds = {...saved, [trip.direction]: seconds};
+        device.save();
+    }
+}
+function updateEstimate(msg, publish, options, meta, out) {
+    const device = msg.device;
+    const id = device.ieeeAddr;
+    const now = performance.now();
+    const raw = msg.data.currentPositionLiftPercentage;
+    const measured = Number.isInteger(raw) && raw >= 0 && raw <= 100
+        ? (options.invert_cover ? raw : 100 - raw) : null;
+    const dir = out.motor_state;
+    let trip = trips.get(id);
+    if (measured != null) out.estimated_position = measured;
+    if (out.motor_fault || dir === 'unknown') {
+        discardTrip(id);
+        out.estimated_position = measured;
+        return;
+    }
+    if (dir === 'stopped' && trip && trip.stoppedAt == null) {
+        clearInterval(trip.timer);
+        trip.stoppedAt = now;
+        if (trip.reachedAt != null && measured == null) {
+            out.estimated_position = trip.end;
+            learnTravel(device, trip, trip.end);
+            discardTrip(id);
+            return;
+        }
+        out.estimated_position = measured;
+        // The firmware reports motor state and lift on separate timers.
+        if (measured == null) {
+            trip.expire = setTimeout(() => discardTrip(id), 4000);
+            return;
+        }
+    }
+    if (trip?.stoppedAt != null && measured != null) {
+        learnTravel(device, trip, measured);
+        discardTrip(id);
+        trip = undefined;
+    }
+    if (dir === 'stopped') {
+        if (measured == null && !trip) out.estimated_position = meta.state?.position ?? null;
+        return;
+    }
+    if (trip && trip.stoppedAt == null && measured != null && trip.last !== measured) {
+        trip.anchor = trip.last = measured;
+        trip.anchorAt = now;
+        if (measured === trip.end) {
+            trip.reachedAt = now;
+            clearInterval(trip.timer);
+            trip.expire = setTimeout(() => discardTrip(id), 4000);
+        }
+    }
+    // A GET, startup or repeated report does not mark the beginning of a trip.
+    if (msg.type !== 'attributeReport' || !['opening','closing'].includes(dir) ||
+        (trip?.direction === dir && trip.stoppedAt == null)) return;
+    const end = (dir === 'opening') !== Boolean(options.invert_cover) ? 100 : 0;
+    const previous = trip && trip.stoppedAt == null ? estimateAt(trip, now) : null;
+    const start = measured ?? previous ?? meta.state?.position;
+    const seconds = Number(options[dir + '_seconds'] ?? device.meta?.bgBlindSeconds?.[dir]);
+    discardTrip(id);
+    if (!Number.isFinite(start) || start < 0 || start > 100 || start === end) return;
+    const active = {direction: dir, start:now, anchorAt:now, anchor:start, last:start, end, sign:end ? 1 : -1,
+        learn: !trip && start === 100-end, seconds: seconds >= 2 && seconds <= secondsLimit ? seconds : 0};
+    trips.set(id, active);
+    out.estimated_position = start;
+    active.timer = setInterval(() => {
+        if (trips.get(id) !== active) return;
+        const time = performance.now();
+        const expired = time - active.start >= secondsLimit * 1000;
+        const estimate = expired ? null : estimateAt(active, time);
+        if (expired) discardTrip(id);
+        if (!expired && (estimate == null || estimate === active.last)) return;
+        active.last = estimate;
+        Promise.resolve(publish({estimated_position: estimate})).catch(err => {
+            if (trips.get(id) === active) discardTrip(id);
+            logging.logger.warning(String(err), 'zhc:bg-blindv1');
+        });
+    }, 1000);
+}
+
 const fromSettings = {
     cluster, type: ['attributeReport', 'readResponse'],
-    convert: (_model, msg) => {
+    convert: (_model, msg, publish, settings, meta) => {
         const out = {};
         for (const [k, id] of Object.entries(reads)) {
             const v = msg.data[reports[k]?.name ?? id] ?? msg.data[id];
@@ -42,6 +146,7 @@ const fromSettings = {
                 else out[k] = k === 'power_saving' || k === 'live_position' ? (v ? 'ON' : 'OFF') : Boolean(v);
             }
         }
+        if (msg.device && meta) updateEstimate(msg, publish, settings, meta, out);
         return out;
     },
 };
@@ -102,7 +207,16 @@ export default {
     ],
     fromZigbee: [fromSettings],
     toZigbee: [rw, {...getSetting, key: ['uart_ready','motor_fault','motor_state']}, {...setSetting, key: ['cover_limit','click_control']}],
+    onEvent: event => {
+        if (event.type === 'stop') discardTrip(event.data.ieeeAddr);
+        if (['start','deviceOptionsChanged','deviceAnnounce'].includes(event.type)) discardTrip(event.data.device.ieeeAddr);
+    },
+    options: ['opening','closing'].map(dir => e.numeric(dir + '_seconds', ea.SET).withUnit('s')
+        .withValueMin(2).withValueMax(90).withValueStep(0.1)
+        .withDescription('Full travel time for ' + dir + '. Leave unset to learn on a complete run.')),
     exposes: [
+        e.numeric('estimated_position', ea.STATE).withValueMin(0).withValueMax(100).withUnit('%')
+            .withDescription('Time-based estimate in motion. Only position is measured by the motor.'),
         e.enum('motor_state', ea.STATE_GET, motorStates).withDescription('Travel inferred from commands and MCU feedback (firmware 1.0.03+)'),
         e.binary('live_position', ea.ALL, 'ON', 'OFF').withCategory('config').withDescription('Request measured position over UART during travel (firmware 1.0.03+)'),
         ...Object.entries(numbers).map(([name, [, lo, hi, unit, desc]]) =>

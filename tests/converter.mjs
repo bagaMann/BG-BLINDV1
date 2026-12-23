@@ -39,7 +39,7 @@ const out = {};
 for(const c of model.fromZigbee.filter(c=>c.cluster==='closuresWindowCovering' && c.type.includes('readResponse'))) {
     Object.assign(out,c.convert(model,{endpoint:entity,device:meta.device,data:{currentPositionLiftPercentage:75,0xf105:255,0xf104:1,0xf100:250}},()=>{}, {}, meta));
 }
-assert.deepEqual(out,{position:25,state:'OPEN',uart_ready:true,poll_interval:250});
+assert.deepEqual(out,{position:25,estimated_position:25,state:'OPEN',uart_ready:true,poll_interval:250});
 console.log('PASS: converter, position, state, settings, invalid and unknown values');
 
 // Exercise herdsman's real ZCL serialization and unbind bookkeeping without a radio.
@@ -130,8 +130,9 @@ for (const [type, cmd] of [['attributeReport','report'], ['readResponse','readRs
     for (const c of model.fromZigbee.filter(c=>c.cluster===cover.name && c.type.includes(type))) {
         Object.assign(result,c.convert(model,{type,endpoint:blind,device:dev,data},()=>{}, {}, meta));
     }
-    assert.deepEqual(result,{uart_ready:true,motor_fault:false,reverse_direction:'back',motor_state:'closing',live_position:'ON',position:50,state:'OPEN'});
+    assert.deepEqual(result,{uart_ready:true,motor_fault:false,reverse_direction:'back',motor_state:'closing',live_position:'ON',position:50,estimated_position:50,state:'OPEN'});
 }
+await model.onEvent({type:'stop',data:{ieeeAddr:dev.ieeeAddr}});
 console.log('PASS: names after restart, ZCL report and read response, standard cover and battery preserved');
 const warnings = [];
 setLogger({debug(){}, info(){}, warning:msg=>warnings.push(msg), error:msg=>assert.fail(msg)});
