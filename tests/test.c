@@ -15,7 +15,7 @@ typedef uint32_t u32;
 #define UART_TX_PB1 1
 #define UART_RX_PB7 7
 u32 now;
-u8 network=1;
+u8 network=1, live_position=1;
 static struct {u16 tail;} config={10};
 static u8 sent[24],wake;
 static int txs, resets, rate;
@@ -50,6 +50,67 @@ static void frame(u8 c,const void *data,int n) {
 static void flush(void){
     for(int i=0;i<200 && (phase || count);i++) step(1);
     assert(!phase && !count && wake);
+}
+static void position(u8 percent) {
+    frame(6,(u8[]){3,2,0,4,0,0,0,percent},8);flush();
+    assert(state.pos==100-percent);
+}
+static void check_travel(void) {
+    assert(motor_state==STOPPED);
+    int total=txs;step(60000);flush();assert(txs==total);
+    assert(issue(0,0));flush();
+    assert(moving && motor_state==OPENING && target==0);
+    step(1000);flush();
+    assert(sent[5]==0x28 && sent[7]==1 && sent[8]==3);
+    position(39);assert(moving && motor_state==OPENING);
+    // Spontaneous measurements suppress redundant queries.
+    step(600);position(56);total=txs;
+    step(600);flush();assert(txs==total);
+    position(100);assert(!moving && motor_state==STOPPED);
+    assert(issue(5,70));flush();
+    assert(moving && motor_state==CLOSING && target==70);
+    // DP7 closing plus a sample must preserve the partial target (30% open).
+    frame(0x2c,(u8[]){7,4,0,1,1,3,2,0,4,0,0,0,66},13);flush();
+    assert(moving && target==70 && state.pos==34);
+    position(30);assert(!moving && motor_state==STOPPED);
+    // RF movement, reversal, and STOP have no local Zigbee command.
+    frame(6,(u8[]){7,4,0,1,0},5);flush();assert(moving && motor_state==OPENING);
+    position(47);
+    frame(6,(u8[]){1,4,0,1,2},5);flush();assert(moving && motor_state==CLOSING);
+    frame(6,(u8[]){1,4,0,1,1,7,4,0,1,0},10);flush();assert(!moving && motor_state==STOPPED);
+    step(410);flush();assert(sent[5]==0x28 && !sent[7]);
+    // A cached STOP in a status response must not trigger more requests.
+    frame(6,(u8[]){1,4,0,1,1},5);flush();total=txs;step(450);flush();
+    assert(!query && txs==total);
+    frame(6,(u8[]){7,4,0,1,0,3,2,0,4,0,0,0,37},13);flush();
+    assert(!moving && state.pos==63);
+    // If only the all-DP query works, resume on fresh positions.
+    assert(issue(0,0));flush();
+    for(int i=0;i<3;i++) {
+        step(1000);flush();assert(sent[5]==0x28 && sent[7]==(i<2));
+        if(i<2) position(37);
+    }
+    position(54);step(1000);flush();assert(sent[5]==0x28 && !sent[7]);
+    frame(6,(u8[]){1,4,0,1,1},5);flush();assert(!moving);
+    position(58);
+    // No answer: at most three probes. No made-up position. Deadline spans wrap.
+    now=UINT32_MAX-1900;
+    assert(issue(1,0));flush();total=txs;
+    for(int i=0;i<10;i++) {step(1000);flush();}
+    assert(txs==total+3 && state.pos==42 && moving);
+    step(80000);flush();assert(!moving && motor_state==MOTION_UNKNOWN);
+    step(410);flush();assert(sent[5]==0x28 && !sent[7]);
+    // OFF still accepts real measurements. No extra reads in motion or idle.
+    live_position=0;
+    assert(issue(0,0));flush();total=txs;step(4000);flush();assert(txs==total);
+    position(75);assert(moving);position(100);assert(!moving);
+    live_position=1;
+    // STOP takes precedence over a queued sample.
+    assert(issue(1,0));flush();step(1000);assert(count && queue[0].cmd==0x28);
+    assert(issue(2,0));assert(count==1 && queue[0].cmd==4 && queue[0].data[4]==1);
+    flush();assert(!moving && motor_state==STOPPED);
+    position(94);
+    puts("PASS: live DP3, partial goal, DP1/DP7, RF reversal, fallback, wrap, OFF and STOP");
 }
 int main(void){
     const u8 cmd[]={0,2,1,5};
@@ -100,6 +161,7 @@ int main(void){
     frame(6,dp,sizeof dp);flush();
     assert(sent[5]==6 && sent[8]==1 && sent[4]==9 && !moving);
     assert(state.pos==75 && state.battery==196 && !state.fault && state.direction==1);
+    check_travel();
     u8 policy[14]={0};
     frame(0x26,policy,14);flush();assert(sent[5]==0x26 && !sent[8]);
     frame(0x2b,(u8[]){0,45},2);flush();assert(wake_ms==45 && sent[8]);

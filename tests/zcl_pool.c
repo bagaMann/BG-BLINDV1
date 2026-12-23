@@ -9,7 +9,7 @@ extern void abort(void);
 void zcl_cmdHandler(void *);
 sys_diagnostics_t g_sysDiags;
 u32 drv_u32Rand(void) {return 1;}
-u8 uart_ok;
+u8 uart_ok,motor_state;
 Report state;
 static unsigned int held, sent, hooks, peak;
 static u8 pool[32][512], used[32];
@@ -72,12 +72,14 @@ int main(void){
     CHECK(held==16);
     memset(used,0,sizeof used);peak=held=sent=0;
     init_zcl();setup();
-    for(u8 i=0;i<3;i++){
-        // One discrete Configure Reporting record, 1..14400 s, no change field.
-        const u8 cfg[]={0x10,5,6,0,4+i,0xf1,i==2?0x30:0x10,1,0,0x40,0x38};
+    for(u8 i=0;i<4;i++){
+        // One discrete record per frame. Motor state reports only on change.
+        const u8 cfg[]={0x10,5,6,0,4+i,0xf1,i>=2?0x30:0x10,i==3?0:1,0,i==3?0:0x40,i==3?0:0x38};
         packet(COVER,cfg,sizeof cfg,7);CHECK(!held);
     }
-    CHECK(sent==3 && hooks==3);
+    CHECK(sent==4 && hooks==4);
+    const u8 off[]={0x10,2,2,8,0xf1,0x10,0};
+    CHECK(live_position==1);packet(COVER,off,sizeof off,4);CHECK(!held && live_position==0);
     sent=hooks=0;
     for(int i=0;i<10000;i++){
         packet(0,read,sizeof read,1);CHECK(!held);
@@ -86,5 +88,5 @@ int main(void){
         packet(COVER,def,sizeof def,0);CHECK(!held);
     }
     CHECK(hooks==40000 && sent==30000);
-    printf("1.0.02: %u ZCL frames, %u replies, held=%u, peak=%u\n",hooks,sent,held,peak);
+    printf("1.0.03: %u ZCL frames, %u replies, held=%u, peak=%u\n",hooks,sent,held,peak);
 }

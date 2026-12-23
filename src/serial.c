@@ -18,6 +18,9 @@ static u16 seq;
 static u32 phase_at, last_probe, guard, motion_at, last_rx, query_at;
 static u16 requested_wake;
 u8 uart_ok, moving, reset_request;
+u8 motor_state=MOTION_UNKNOWN;
+static u8 target=255, probes_without_progress, snapshot, full_query;
+static u32 last_sample, snapshot_at;
 u32 fast_until;
 Report state={255,255,255,255,255,0};
 
@@ -65,12 +68,73 @@ static void reply(u16 id,u8 cmd,u8 n,u8 val) {
 void net_notify(void) {
     if(uart_ok) reply(next_seq(),2,1,network);
 }
-static void motion(u8 on) {
-    moving=on;
-    motion_at=now;
+static void finish(u8 status) {
+    moving=0;motor_state=status;target=255;
     fast_until=now+(u32)config.tail*1000;
 }
 static void refresh(void) {query=1;query_at=now;}
+static void travel(u8 goal,u8 direction) {
+    moving=1;motor_state=direction;target=goal;
+    motion_at=last_sample=now;
+    probes_without_progress=full_query=query=snapshot=0;
+}
+// Publish command intent only once it has actually left the queue.
+static void transmitted(const Packet *p) {
+    if(p->cmd==0x28 && !p->n) {snapshot=1;snapshot_at=now;}
+    if(p->cmd!=4) return;
+    if(p->data[0]==1) {
+        u8 action=p->data[4];
+        if(action==1) {finish(STOPPED);refresh();}
+        else travel(action==0?0:100,action==0?OPENING:CLOSING);
+    } else if(p->data[0]==2) {
+        u8 goal=100-p->data[7];
+        u8 dir=goal==0?OPENING:goal==100?CLOSING:MOTION_UNKNOWN;
+        if(state.pos<=100 && state.pos!=goal) dir=goal<state.pos?OPENING:CLOSING;
+        if(state.pos==goal) finish(STOPPED); else travel(goal,dir);
+    }
+}
+static void update_motion(u8 before) {
+    u8 pos=state.changes&POSITION;
+    u8 action=state.changes&(ACTION|WORK);
+    // A full status snapshot can contain the last command, even when idle.
+    u8 status_reply=snapshot && now-snapshot_at<1500;
+    // A standalone STOP from the RF remote must still interrupt polling.
+    if(moving && (state.changes&ACTION) && state.action==1 && !pos) status_reply=0;
+    if((state.changes&FAULT) && state.fault) {finish(MOTION_UNKNOWN);return;}
+    if(action && state.action==1 && !status_reply) {
+        if(moving && !pos) refresh();
+        finish(STOPPED);
+    } else if(action && state.action!=1 && !status_reply) {
+        u8 dir=state.action==0?OPENING:CLOSING;
+        // Repeated direction reports must not reset the 90 s deadline
+        // or replace a partial-position target with a full travel target.
+        if(!moving || (motor_state!=dir && motor_state!=MOTION_UNKNOWN && !pos)) {
+            travel(dir==OPENING?0:100,dir);
+        } else if(motor_state==MOTION_UNKNOWN) motor_state=dir;
+    }
+    if(!pos) return;
+    query=0;
+    if(!moving) {
+        if(state.fault!=1) motor_state=STOPPED;
+        return;
+    }
+    if(state.pos==target) {finish(STOPPED);return;}
+    if(before!=state.pos) {
+        // Intermediate DP3 is measured progress, not an end-of-travel event.
+        last_sample=now;probes_without_progress=0;
+        if(before<=100 && motor_state==MOTION_UNKNOWN)
+            motor_state=state.pos<before?OPENING:CLOSING;
+    }
+}
+static void sample_position(void) {
+    if(!moving || !live_position || !uart_ok || reset_request || query ||
+       count || phase || parser.n || now-last_sample<1000 || probes_without_progress>=3) return;
+    // Prefer a DP3-only query. Try an all-DP query once if the MCU ignores
+    // selective reads. Stop probing on stale data until actual progress.
+    if(probes_without_progress==2) full_query=1;
+    Packet p={next_seq(),0x28,full_query?0:1,{3}};
+    if(push(p)) {last_sample=now;probes_without_progress++;}
+}
 bool issue(u8 cmd,u8 lift) {
     Packet p={0};
     if(!uart_ok || reset_request || !cover(&p,cmd,lift)) return false;
@@ -78,6 +142,7 @@ bool issue(u8 cmd,u8 lift) {
     u8 keep=0;
     for(u8 i=0;i<count;i++) {
         Packet q=queue[i];
+        if(q.cmd==0x28) continue;
         if(q.cmd!=4 || (cmd!=2 && q.data[0]==1 && q.data[4]==1))
             queue[keep++]=q;
     }
@@ -88,8 +153,7 @@ bool issue(u8 cmd,u8 lift) {
         for(u8 i=count;i;i--) queue[i]=queue[i-1];
         queue[0]=p;count++;
     } else if(!push(p)) return false;
-    motion(cmd!=2);
-    if(cmd==2) refresh(); else query=0;
+    query=0;
     return true;
 }
 /* Require a product ID field in the MCU response, without tying it
@@ -118,11 +182,11 @@ static void receive(word id,byte cmd,const byte *data,word n) {
     }
     if(!uart_ok) return;
     if((cmd==5 || cmd==6 || cmd==0x2c) && n>=4) {
+        u8 before=state.pos;
         int ok=decode(&state,data,n);
         reply(id,cmd,1,ok);
         if(!ok) return;
-        if(state.changes&ACTION) motion(state.action!=1);
-        if(state.changes&POSITION) {motion(0);query=0;}
+        update_motion(before);
         trace("lift bat2 fault",(u8 *)&state,3);
     } else if(cmd==0x20 && !n) reply(id,cmd,1,network);
     else if(cmd==0x25 && !n) reply(id,cmd,1,2);
@@ -150,8 +214,12 @@ bool serial_tick(void) {
         feed(&parser,v,receive);
     }
     if(!gpio_read(WAKE_ZB)) guard=now;
-    if(moving && now-motion_at>=90000) {motion(0); refresh();}
-    if(query && now-query_at>=400 && !reset_request) {query=0;request(0x28);}
+    if(snapshot && now-snapshot_at>=1500) snapshot=0;
+    if(moving && now-motion_at>=90000) {finish(MOTION_UNKNOWN);refresh();}
+    if(query && now-query_at>=400 && !reset_request && !count && !phase && uart_ok) {
+        query=0;request(0x28);
+    }
+    sample_position();
     if(!uart_ok && !phase && !count && now-last_probe>=(probes<8?1000:15000)) {
         if(probes) baud(!speed);
         if(probes<8) probes++;
@@ -164,16 +232,17 @@ bool serial_tick(void) {
         u16 len=encode(&queue[0],wire);
         if(drv_uart_tx_start(wire,len)) {
             trace("TX",wire,len);
+            transmitted(&queue[0]);
             count--;
             for(u8 i=0;i<count;i++) queue[i]=queue[i+1];
             phase=2;phase_at=now;
         } else if(now-phase_at>wake_ms+80u) {
-            count=phase=0;gpio_write(WAKE_MCU,1);trace("TX dropped",0,0);
+            count=phase=0;gpio_write(WAKE_MCU,1);finish(MOTION_UNKNOWN);trace("TX dropped",0,0);
         }
     } else if(phase==2 && now-phase_at>=2 && !uart_tx_is_busy()) {
         gpio_write(WAKE_MCU,1);phase=3;phase_at=guard=now;
     } else if(phase==2 && now-phase_at>150) {
-        gpio_write(WAKE_MCU,1);count=phase=uart_ok=probes=0;baud(speed);
+        gpio_write(WAKE_MCU,1);count=phase=uart_ok=probes=0;finish(MOTION_UNKNOWN);baud(speed);
     } else if(phase==3 && now-phase_at>=2) phase=0;
     if(reset_request && !phase && !count && now-guard>20) {
         reset_request=0;

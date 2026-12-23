@@ -12,7 +12,7 @@ assert b[6:12] == b'\x5d\x02KNLT' and u32(24) == len(b)
 assert binascii.crc32(b[:-4]) ^ 0xffffffff == u32(len(b)-4)
 ver = u32(2)
 maker, typ = struct.unpack_from('<HH', b, 18)
-assert (maker,typ,ver) == (0x1141,0x036b,0x10023001)
+assert (maker,typ,ver) == (0x1141,0x036b,0x10033001)
 h = struct.pack('<I5HIH32sI',0x0beef11e,0x100,56,0,maker,typ,ver,2,
                 b'BG-BLINDV1 ZT3L',len(b)+62)
 ota = binfile.with_name(f'{maker:04X}-{typ:04X}-{ver:08X}-BG-BLINDV1.zigbee')

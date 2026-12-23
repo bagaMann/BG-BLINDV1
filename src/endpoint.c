@@ -7,18 +7,24 @@
 #define REV A(0xfffd,UINT16,R,zcl_attr_global_clusterRevision)
 #define COVER 0x0102
 #define NV_SETTINGS (NV_ITEM_APP_GP_TRANS_TABLE+1)
+#define NV_LIVE (NV_ITEM_APP_GP_TRANS_TABLE+2)
 
 static u16 inputs[]={0,1,3,4,5,COVER}, outputs[]={0x19};
 af_simple_descriptor_t ep={HA_PROFILE_ID,0x0202,1,0,0,COUNT(inputs),COUNT(outputs),inputs,outputs};
 
 static u8 zver=3, appver=1, stackver=3, hw=1, power=3, type=0, flags=3, mode;
-static u8 vendor[]="\x08" "bagaMann", model[]="\x0a" "BG-BLINDV1", build[]="\x06" "1.0.02";
+static u8 vendor[]="\x08" "bagaMann", model[]="\x0a" "BG-BLINDV1", build[]="\x06" "1.0.03";
 static u8 names, scene_count, scene_id, valid, reverse=255, border=255, step=255;
 static u16 group_id, identify;
 static u32 tick, changed_at;
 Settings config={250,50,10,1};
 static Settings saved;
 static bool dirty;
+// Keep the 1.0.02 settings record and reporting table layout unchanged.
+u8 live_position=1;
+static u8 saved_live;
+static u32 live_changed_at;
+static bool live_dirty;
 static const zclAttrInfo_t basic[]={
     A(0,UINT8,R,zver), A(1,UINT8,R,appver), A(2,UINT8,R,stackver), A(3,UINT8,R,hw),
     A(4,CHAR_STR,R,vendor), A(5,CHAR_STR,R,model), A(7,ENUM8,R,power),
@@ -36,6 +42,7 @@ static const zclAttrInfo_t cover_attrs[]={
     A(0xf102,UINT16,RW,config.tail), A(0xf103,BOOLEAN,RW,config.sleep),
     A(0xf104,BOOLEAN,RR,uart_ok), A(0xf105,BOOLEAN,RR,state.fault),
     A(0xf106,ENUM8,RR,state.direction),
+    A(0xf107,ENUM8,RR,motor_state), A(0xf108,BOOLEAN,RW,live_position),
     A(0xf110,ENUM8,ACCESS_CONTROL_WRITE,reverse),
     A(0xf111,ENUM8,ACCESS_CONTROL_WRITE,border),
     A(0xf112,ENUM8,ACCESS_CONTROL_WRITE,step),REV};
@@ -103,6 +110,14 @@ void config_tick(void) {
         dirty=nv_flashWriteNew(1,NV_MODULE_APP,NV_SETTINGS,sizeof saved,(u8 *)&saved)!=NV_SUCC;
         changed_at=now;
     }
+    if(live_position>1) live_position=saved_live;
+    if(live_position!=saved_live) {
+        saved_live=live_position;live_changed_at=now;live_dirty=1;
+    }
+    if(live_dirty && now-live_changed_at>=2000 && bdb_isIdle()) {
+        live_dirty=nv_flashWriteNew(1,NV_MODULE_APP,NV_LIVE,1,&saved_live)!=NV_SUCC;
+        live_changed_at=now;
+    }
 }
 /* In the pinned Telink SDK, zcl_cmdHandler only releases inMsg.attrCmd
  * when a foundation callback is registered. Never free that memory here. */
@@ -118,6 +133,9 @@ void register_ep(void) {
     Settings v;
     if(nv_flashReadNew(1,NV_MODULE_APP,NV_SETTINGS,sizeof v,(u8 *)&v)==NV_SUCC && sane(&v)) config=v;
     saved=config;
+    u8 enabled;
+    if(nv_flashReadNew(1,NV_MODULE_APP,NV_LIVE,1,&enabled)==NV_SUCC && enabled<=1) live_position=enabled;
+    saved_live=live_position;
     af_powerDescPowerModeUpdate(POWER_MODE_RECEIVER_COMES_PERIODICALLY);
     init_zcl();
     af_endpointRegister(1,&ep,zcl_rx_handler,NULL);

@@ -116,7 +116,7 @@ static void on_error(void) {SYSTEM_RESET();}
 void user_init(bool retention) {
     last=clock_time();
     if(retention) {SYSTEM_RESET();return;}
-    trace("BG-BLINDV1 1.0.02",0,0);
+    trace("BG-BLINDV1 1.0.03",0,0);
     zb_init();
     zb_zdoCbRegister(&zdo);
     register_ep();

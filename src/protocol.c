@@ -78,6 +78,11 @@ int decode(Report *r, const byte *d, word n) {
             if(id==12) {t.fault=v!=0; t.changes|=FAULT;}
             if(id==5 && type==4 && v<=1) {t.direction=v; t.changes|=DIRECTION;}
             if(id==1 && type==4 && v<=2) {t.action=v; t.changes|=ACTION;}
+            // DP7 is direction of travel, separate from the DP5 reversal setting.
+            // DP1, including an explicit STOP, wins regardless of record order.
+            if(id==7 && type==4 && v<=1 && !(t.changes&ACTION)) {
+                t.action=v?2:0; t.changes|=WORK;
+            }
         }
         d+=len; n-=len;
     }

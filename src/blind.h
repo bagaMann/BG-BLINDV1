@@ -12,6 +12,7 @@ typedef struct { u16 idle, moving, tail; u8 sleep; } Settings;
 extern Settings config;
 extern Report state;
 extern u8 uart_ok, network, moving, reset_request;
+extern u8 motor_state, live_position;
 extern u32 now, fast_until;
 void trace(const char *what, const u8 *p, u16 n);
 bool trace_poll(void);
