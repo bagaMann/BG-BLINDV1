@@ -13,16 +13,24 @@ const options = {
     cover_limit: [0xf111, ['set_up', 'set_down', 'delete_up', 'delete_down', 'delete_both'], 'Change or erase travel limits. Use only during calibration.'],
     click_control: [0xf112, ['up', 'down'], 'Move the motor one step'],
 };
+// Device-local names for the three reportable extensions of Window Covering.
+// The firmware uses ordinary ZCL frames without a manufacturer code.
+const reports = {
+    uart_ready: {name: 'uartReady', ID: 0xf104, type: 0x10, report: true},
+    motor_fault: {name: 'motorFault', ID: 0xf105, type: 0x10, report: true},
+    reverse_direction: {name: 'reverseDirection', ID: 0xf106, type: 0x30, report: true},
+};
 const reads = {
     ...Object.fromEntries(Object.entries(numbers).map(([k, [id]]) => [k, id])),
-    power_saving: 0xf103, uart_ready: 0xf104, motor_fault: 0xf105, reverse_direction: 0xf106,
+    power_saving: 0xf103,
+    ...Object.fromEntries(Object.entries(reports).map(([key, attr]) => [key, attr.ID])),
 };
 const fromSettings = {
     cluster, type: ['attributeReport', 'readResponse'],
     convert: (_model, msg) => {
         const out = {};
         for (const [k, id] of Object.entries(reads)) {
-            const v = msg.data[id];
+            const v = msg.data[reports[k]?.name ?? id] ?? msg.data[id];
             if (v == null) continue;
             if (k in numbers) out[k] = v;
             else if (v === 1 || v === 0 || typeof v === 'boolean') {
@@ -79,7 +87,15 @@ export default {
     zigbeeModel: ['BG-BLINDV1'], model: 'BG-BLINDV1', vendor: 'bagaMann',
     description: 'Zemismart ZM16EL-03/33 with ZT3L', ota: true,
     meta: {coverPositionTiltDisableReport: true},
-    extend: [m.windowCovering({controls: ['lift']}), m.battery({percentageReportingConfig: {min: 60, max: 14400, change: 2}})],
+    extend: [
+        m.deviceAddCustomCluster(cluster, {
+            name: cluster, ID: 0x0102,
+            attributes: Object.fromEntries(Object.values(reports).map(attr => [attr.name, attr])),
+            commands: {}, commandsResponse: {},
+        }),
+        m.windowCovering({controls: ['lift']}),
+        m.battery({percentageReportingConfig: {min: 60, max: 14400, change: 2}}),
+    ],
     fromZigbee: [fromSettings],
     toZigbee: [rw, {...getSetting, key: ['uart_ready','motor_fault']}, {...setSetting, key: ['cover_limit','click_control']}],
     exposes: [
@@ -95,7 +111,7 @@ export default {
         const ep = device.getEndpoint(1);
         await ep.bind(cluster, coordinatorEndpoint);
         // This Telink SDK miscounts records following a discrete attribute.
-        for (const [ID, type] of [[0xf104, 0x10], [0xf105, 0x10], [0xf106, 0x30]]) {
+        for (const {ID, type} of Object.values(reports)) {
             await ep.configureReporting(cluster, [{
                 attribute: {ID, type}, minimumReportInterval: 1, maximumReportInterval: 14400, reportableChange: 0,
             }]);
